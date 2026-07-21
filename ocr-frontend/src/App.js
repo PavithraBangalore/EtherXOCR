@@ -74,7 +74,6 @@ function App() {
       <nav className="nav-header">
         <div className="logo">
           <img src={logo} alt="EtherX Logo" className="nav-logo-img" />
-          EtherXVision
         </div>
         <div className="secure-tag">SECURE V1.0</div>
       </nav>
