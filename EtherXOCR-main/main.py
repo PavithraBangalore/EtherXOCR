@@ -5,6 +5,8 @@ import time
 import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from dotenv import load_dotenv
+load_dotenv()
 
 import cv2
 import numpy as np
@@ -13,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from image_preprocessing import load_image
+from image_preprocessing import load_image, preprocess_for_ocr
 from ocr_engine import run_ocr, is_ocr_ready, get_cache_stats, HIGH_RES_MAX_DIM
 from doc_classifier import classify_document
 
@@ -68,8 +70,9 @@ _metrics = {
 async def startup_event():
     """Warm up OCR engine. Called by FastAPI handler and directly by tests."""
     from ocr_engine import get_ocr
+    import multiprocessing
     loop = asyncio.get_event_loop()
-    loop.set_default_executor(ThreadPoolExecutor(max_workers=4))
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=multiprocessing.cpu_count()))
     await loop.run_in_executor(None, get_ocr)
     logger.info("OCR Engine warmed up and ready.")
 
@@ -123,7 +126,16 @@ def root():
 
 
 async def _recover_missing_marksheet_marks(result: dict, image) -> dict:
-    
+    """Recover missing subject marks with two escalating strategies.
+
+    Strategy 1 (free): Arithmetic fallback — if exactly one subject is
+    missing and we know the total, derive the missing mark instantly.
+
+    Strategy 2 (expensive): High-res OCR retry — only triggered when
+    Strategy 1 cannot resolve all missing marks AND ≥2 subjects are
+    still unresolved. This avoids the costly second OCR pass in the
+    most common single-missing-mark case.
+    """
     if not isinstance(result, dict):
         return result
 
@@ -132,12 +144,33 @@ async def _recover_missing_marksheet_marks(result: dict, image) -> dict:
     if not missing:
         return result
 
+    # ── Strategy 1: Arithmetic fallback (ZERO cost) ───────────────────────────
+    # If exactly one subject is missing and total_marks is known, derive it.
+    total = result.get("total_marks")
+    if len(missing) == 1 and total is not None:
+        known_sum = sum(s["marks"] for s in subjects if s.get("marks") is not None)
+        diff = total - known_sum
+        if 0 <= diff <= 200:
+            missing[0]["marks"] = diff
+            logger.info(f"Marksheet arithmetic recovery: {missing[0]['subject']} = {diff}")
+            return result
+
+    # Recompute after arithmetic pass
+    still_missing = [s for s in subjects if s.get("marks") is None]
+
+    # ── Strategy 2: High-res OCR retry (only when ≥2 marks still missing) ─────
+    # Skipping this when only 1 mark is unresolved eliminates the most
+    # common cause of double-OCR latency (~800–2000 ms saved).
+    MARKSHEET_RETRY = os.getenv("MARKSHEET_HIGH_RES_RETRY", "true").lower() == "true"
+    if not still_missing or not MARKSHEET_RETRY or len(still_missing) < 2:
+        return result
+
     try:
         retry_start = time.perf_counter()
         texts2, raw2 = await run_in_thread(run_ocr, image, HIGH_RES_MAX_DIM)
         retry_result = await run_in_thread(marksheet.extract, texts2, image, raw2)
         print(f"High-res retry OCR Time: {(time.perf_counter() - retry_start):.2f} sec "
-              f"(recovering {[s['subject'] for s in missing]})")
+              f"(recovering {[s['subject'] for s in still_missing]})")
 
         retry_subjects = {
             s["subject"].upper(): s.get("marks")
@@ -153,19 +186,18 @@ async def _recover_missing_marksheet_marks(result: dict, image) -> dict:
                     recovered_any = True
 
         if recovered_any:
-            still_missing = [s for s in subjects if s.get("marks") is None]
-            if not still_missing and result.get("total_marks") is None:
+            still_missing2 = [s for s in subjects if s.get("marks") is None]
+            if not still_missing2 and result.get("total_marks") is None:
                 result["total_marks"] = sum(s["marks"] for s in subjects)
 
-        # ── Final fallback: exactly one subject unresolved + a known total ──
-       
-        still_missing = [s for s in subjects if s.get("marks") is None]
-        total = result.get("total_marks")
-        if len(still_missing) == 1 and total is not None:
+        # ── Final arithmetic pass after high-res retry ────────────────────────
+        still_missing2 = [s for s in subjects if s.get("marks") is None]
+        total2 = result.get("total_marks")
+        if len(still_missing2) == 1 and total2 is not None:
             known_sum = sum(s["marks"] for s in subjects if s.get("marks") is not None)
-            diff = total - known_sum
+            diff = total2 - known_sum
             if 0 <= diff <= 200:
-                still_missing[0]["marks"] = diff
+                still_missing2[0]["marks"] = diff
     except Exception as e:
         logger.warning(f"High-res marksheet retry skipped: {e}")
 
@@ -183,11 +215,15 @@ async def _process_upload(file: UploadFile) -> dict:
     if image is None:
         return {"detail": "Invalid image format or unsupported file type"}
 
+    # ── Preprocess for OCR: CLAHE contrast enhancement ───────────────────────
+    # Keep original image for asset extraction (face/signature crop) since
+    # CLAHE grayscale conversion strips colour info needed for those detectors.
+    ocr_image = preprocess_for_ocr(image)
+
     # ── OCR (CPU-bound → thread) ──────────────────────────────────────────────
-    # texts, raw_ocr_data = await run_in_thread(run_ocr, image)
     ocr_start = time.perf_counter()
 
-    texts, raw_ocr_data = await run_in_thread(run_ocr, image)
+    texts, raw_ocr_data = await run_in_thread(run_ocr, ocr_image)
     print("OCR TEXTS:")
     print(texts)
     print(

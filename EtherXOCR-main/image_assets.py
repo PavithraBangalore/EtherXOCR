@@ -711,7 +711,7 @@ def _crop_face_best_rotation(img, pad_top_ratio=0.55):
     h_orig, w_orig = img.shape[:2]
     detection_img = img
     scale = 1.0
-    MAX_DIM = 800
+    MAX_DIM = 400
     
     if max(h_orig, w_orig) > MAX_DIM:
         scale = MAX_DIM / max(h_orig, w_orig)
@@ -750,7 +750,7 @@ def _crop_face_best_rotation(img, pad_top_ratio=0.55):
     return None, None, 0.0
 
 
-def _haar_detect_bbox_fast(img, max_dim=800, **kwargs):
+def _haar_detect_bbox_fast(img, max_dim=400, **kwargs):
     
     h_orig, w_orig = img.shape[:2]
     scale = 1.0
