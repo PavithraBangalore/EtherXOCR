@@ -1,0 +1,11 @@
+{
+  "buildCommand": "cd ocr-frontend && npm install && npm run build",
+  "outputDirectory": "ocr-frontend/build",
+  "framework": "create-react-app",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
