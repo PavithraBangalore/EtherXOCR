@@ -91,18 +91,10 @@ body::before {
 /* Update the existing .logo class */
 .nav-logo-img {
   height: 3rem;
-  /* Adjust to match your text height */
   width: auto;
-
-  /* 1. This removes the black background and keeps the gold */
-  mix-blend-mode: screen;
-
-  /* 2. This ensures no stray edges or grey boxes remain */
-  filter: contrast(1.2) brightness(1.1);
-
-  /* 3. Removes any default image styling */
   display: block;
   background: transparent !important;
+  object-fit: contain;
 }
 
 .logo {
@@ -361,10 +353,6 @@ body::before {
   width: auto;
 
   cursor: pointer;
-
-  mix-blend-mode: screen;
-
-  filter: contrast(140%) brightness(110%);
 
   background: transparent !important;
 
